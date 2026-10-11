@@ -1,0 +1,65 @@
+{
+  "name": "@local/dsh-session-retry",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "会话重试 · Session retry — 助手消息动作条上的「重新回答」按钮：先把这一轮的旧回答从模型上下文里移除，再把该轮的用户提问重新提交给同一个会话。 A DSH plugin that adds an \"answer again\" action to every assistant turn strip, dropping the previous answer from the model context first.",
+  "icon": "./icon.svg",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/linanbuan/dsh-session-retry.git"
+  },
+  "homepage": "https://github.com/linanbuan/dsh-session-retry#readme",
+  "bugs": {
+    "url": "https://github.com/linanbuan/dsh-session-retry/issues"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "dsh-client",
+    "cordis",
+    "session-retry",
+    "regenerate",
+    "assistant-actions"
+  ],
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json",
+    "./icon.svg": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "icon.svg",
+    "README.md",
+    "README.en.md",
+    "LICENSE",
+    "test/retry-targets.mjs",
+    "test/client-contract.mjs"
+  ],
+  "scripts": {
+    "test": "node test/retry-targets.mjs && node test/client-contract.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-chat"
+      ]
+    }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.0.1"
+  }
+}

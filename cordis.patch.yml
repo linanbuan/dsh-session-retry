@@ -1,0 +1,15 @@
+# 会话重试 (Session retry) bundle patch.
+#
+# One insert over the profile entry list: the host half mounts there and registers
+# the /api/session-retry/context (read) and /api/session-retry/regenerate (rewrite
+# the visible surface) routes; its `dsh.client` declaration is what pulls
+# the browser half (the action-strip button) into the boot graph.
+#
+# The row id is what a profile's own cordis.patch.yml targets to disable it:
+#
+#   - id: session-retry
+#     disabled: true
+
+- insert:
+    - id: session-retry
+      name: '@local/dsh-session-retry'
