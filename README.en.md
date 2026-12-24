@@ -2,6 +2,10 @@
 
 [中文](README.md) | [English](README.en.md)
 
+**1.1.0 · DeepSeek Harness 0.4.0-alpha.1**
+
+The plugin releases each session observation after reading it and checks the live agent for idle status. It submits all context replacements in one batch and drops pending requests when a session closes.
+
 > Adds an **Answer again** button to the assistant message action strip: it re-submits the
 > user prompt that this turn's answer belongs to, to the **same session**, and **first takes
 > that turn's old answer out of the model's context** — when answering again the model cannot
@@ -46,7 +50,7 @@ SessionFormatError: system/message does not match an open turn and step
 
 So `/regenerate` only **registers** the shadow plan (`deferred: true`, the visible surface is untouched at that moment), and when the prompt the client submits really opens a step, the write is made up in the `agent/request` hook with the **turn/step open at that time**. That spot is both legal (the step really is open) and early enough — `dsh-agent-loop`'s `step()` does `step/start` first, then `prepareRequest`→`agent/request` (hook), and only then `buildRequest`→`deriveMessages()`, so this very request from the user already cannot see the old answer. It is also fine if the session is closed before the deferred write: the plan carries a TTL, is dropped on expiry, and nothing was ever written to the log.
 
-**How the shadow range is computed**: every visible-surface node gets a "content interval end" — an append-type node is new content itself, so its end is its own seq; a replace-type node inherits the position of the stretch it replaced (that is how a compaction summary occupies an early position), and its end is the far end of the replaced stretch. A node whose end precedes this turn's prompt is "memory from before the prompt" (a compaction summary produced before the prompt, say), and is **kept**; a node whose end is not before the prompt is a product of this turn and is **shadowed out**. The nodes to shadow are not necessarily contiguous on the visible surface, so they are cut into contiguous runs by visible-surface index and appended one run at a time (each run leaves one empty node in place). This decision is the pure function `shadowPlan()`, so both real logs and synthetic events can be fed straight into tests.
+**How the shadow range is computed**: every visible-surface node gets a "content interval end" — an append-type node is new content itself, so its end is its own seq; a replace-type node inherits the position of the stretch it replaced (that is how a compaction summary occupies an early position), and its end is the far end of the replaced stretch. A node whose end precedes this turn's prompt is "memory from before the prompt" (a compaction summary produced before the prompt, say), and is **kept**; a node whose end is not before the prompt is a product of this turn and is **shadowed out**. The nodes to shadow are not necessarily contiguous on the visible surface, so they are cut into contiguous runs by visible-surface index and committed together in one batch (each run leaves one empty node in place). This decision is the pure function `shadowPlan()`, so both real logs and synthetic events can be fed straight into tests.
 
 ## Targeting rules (aligned exactly with the UI)
 
@@ -146,7 +150,7 @@ Or just click the toggle on that row in the plugins page; to remove it for good,
 4. **A running session cannot be answered again**: it answers `RUNNING`, and the notice says "stop first, then answer again".
 5. **Non-text content is not resubmitted**: images and attachments are only counted, not resubmitted, and the notice states the count.
 6. **No automatic updates after install**: the official plugin manager does not support automatic updates yet, so upgrading = uninstall first, then install the new version; after replacing an installed package the host half needs an app restart.
-7. **Compatibility**: developed and verified on DSH 0.1.7-rc.2 (Windows desktop). The host half injects `connection` and `agents` (the latter for the `agent/request` hook), and degrades to `UNAVAILABLE` instead of crashing when `sessionQuery` or `sessions` is missing.
+7. This release targets DSH 0.4.0-alpha.1 and requires `connection`, `agents`, `sessionQuery` and Node.js 24.22.3 or later.
 8. **Privacy**: the plugin makes no network calls and has no telemetry. On the host side it reads the session log and the in-memory session object; the browser half only receives the anchor table for the turn at hand (message id, turn, prompt text).
 9. **Permissions**: the plugin itself requests no extra permissions; at install time Harness's plugin manager runs its own approval flow.
 10. **This repository's privacy**: it holds no keys, credentials, account identifiers, session logs or machine paths (every path in the docs is either a `~/.dsh/...` form or a `<placeholder>`).

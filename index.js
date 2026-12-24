@@ -49,7 +49,7 @@
  * 影子范围按节点的**内容区间终点**判定。可见面节点分两类：追加型（自己就是新内容）与替换型
  * （继承被替换段的位置，例如压缩摘要）。终点早于本轮提问的节点属于「提问之前的记忆」，保留；
  * 终点不早于提问的节点都是这一轮的产物，影掉。摘要节点会插在可见面早期位置，所以要影的节点
- * 未必连续：按可见面下标切成连续段，一段一次 append（每段留一个空节点占位，不占线缆）。
+ * 未必连续：按可见面下标切成连续段，每段一个替换事件，整批一次提交（每段留一个空节点占位，不占线缆）。
  *
  * 会话不能截断，也无法删除已写入的日志，所以这是「让模型看不见」而不是「从会话里删掉」；
  * 与「分支」按钮的差别是：分支另开会话，重新回答留在本会话。
@@ -64,12 +64,9 @@ export const name = 'dsh-session-retry'
 
 /**
  * `/api` 通道归 connection 服务所有：信任检查与浏览器会话鉴权由该通道在进入
- * 这里的处理器之前完成。sessionQuery 不注入 —— 缺失时按不可用降级回答。
- *
- * `agents` 是为了 `agent/request` 钩子：影子节点要在真正打开的请求步骤里补写
- * （见模块头）。
+ * 这里的处理器之前完成。读取使用 sessionQuery 的一次性观察，写入只取活会话。
  */
-export const inject = ['connection', 'agents']
+export const inject = ['connection', 'agents', 'sessionQuery']
 
 /** 客户端取上下文的只读路由。 */
 const ROUTE = '/api/session-retry/context'
@@ -85,18 +82,6 @@ const CACHE_LIMIT = 8
 
 /** 影子计划的有效期：客户端 POST 成功后立刻提交提问，超过这个时长还没等到请求就作废。 */
 const PENDING_TTL_MS = 5 * 60 * 1000
-
-/** sessionId → { at, covered }。 */
-const cache = new Map()
-
-/**
- * 已登记、等待下一个请求步骤补写的影子计划：sessionId → { at, covered, messageId }。
- *
- * `covered` 是**登记那一刻**要影掉的可见面节点 seq 列表。补写时按这份名单在当时的可见面里
- * 重新切段，而不是按提问号重算 —— 用户提交的那句提问是登记之后才追加的节点，按提问号重算
- * 会把它自己也影掉。
- */
-const pending = new Map()
 
 /**
  * 统一的 JSON 应答（与 /api/usage 的既有形状一致）。
@@ -163,7 +148,7 @@ function isAppended(event) {
  * 该轮没有产出文本的步骤时不给锚点（ui-chat 对这类轮次根本不渲染动作条，所以这不是
  * 缺失，而是与界面一致）。
  *
- * @param {any[]} events - sessionQuery.readSession() 返回的事件数组。
+ * @param {any[]} events - sessionQuery.observeSession() 持有的只读事件。
  * @returns {{ latestTurn: number, anchors: Array<{ messageId: string, turn: number, text: string, promptCount: number, omittedParts: number, promptSeq: number, anchorSeq: number }> }}
  */
 export function retryTargets(events) {
@@ -255,7 +240,7 @@ export function retryTargets(events) {
  * 替换型节点继承被替换段的位置（压缩摘要就是这样占住早期位置的），终点是该段末端的 seq。
  * 终点早于本轮提问的节点是提问之前的记忆（例如提问前产生的摘要），保留；终点不早于提问的
  * 节点都属于这一轮的产物，影掉。要影的节点在可见面里未必连续，所以按可见面下标切成连续段，
- * 调用方一段一次 append —— 替换操作一次只能覆盖一段连续区间。
+ * 调用方每段一个替换事件，整批一次提交 —— 替换操作一次只能覆盖一段连续区间。
  *
  * 纯函数，不碰会话：真实日志与合成事件都能直接喂进来。
  *
@@ -298,7 +283,7 @@ export function shadowPlan(nodes, events, questionSeq) {
  *
  * @param {number[]} nodes - 补写那一刻的可见面节点 seq 列表（`session.surface.nodes`）。
  * @param {number[]} covered - 登记时记下的、要影掉的节点 seq 列表。
- * @returns {Array<{ start: number, end: number, seqs: number[] }>} 连续段，一段一次 append。
+ * @returns {Array<{ start: number, end: number, seqs: number[] }>} 连续段，每段一个替换事件，整批一次提交。
  */
 export function pendingRuns(nodes, covered) {
   const wanted = new Set(Array.isArray(covered) ? covered : [])
@@ -322,16 +307,16 @@ export function pendingRuns(nodes, covered) {
  *
  * 只有拿到打开的 turn/step 才动手（`agent/request` 钩子给的坐标就是会话此刻打开的步骤），
  * 因此写下去的 `system/message` 一定匹配打开着的步骤，日志不会被写坏。写之前先按当时的
- * 可见面重算段落；一段一次 append，写完即作废计划。任何一段写失败都只记一条警告并停止：
+ * 可见面重算段落；每段一个替换事件，整批一次提交，写完即作废计划。宿主拒绝整批时记录警告：
  * 旧回答留在上下文里总好过把日志写成读不回来的样子。
  *
+ * @param {Map} pending 当前挂载的计划
  * @param {any} session - 活会话（需要 surface.nodes 与 append）。
  * @param {number} turn - 此刻打开的轮次。
  * @param {number} step - 此刻打开的步骤。
- * @param {any} [logger] - 可选的 ctx.logger。
  * @returns {{ runs: number, shadowed: number, eventSeqs: number[] } | null} 未补写时返回 null。
  */
-export function applyPendingShadow(session, turn, step, logger) {
+function applyPendingShadow(pending, session, turn, step) {
   const id = typeof session?.id === 'string' && session.id !== '' ? session.id : undefined
   const plan = id === undefined ? undefined : pending.get(id)
   if (plan === undefined) return null
@@ -342,37 +327,31 @@ export function applyPendingShadow(session, turn, step, logger) {
   if (!Number.isInteger(turn) || !Number.isInteger(step)) return null
   const runs = pendingRuns(session.surface?.nodes, plan.covered)
   pending.delete(id)
-  const eventSeqs = []
-  let shadowed = 0
-  for (const run of runs) {
-    try {
-      const event = session.append(
-        'system/message',
-        { turn, step, message: { role: 'system', source: { kind: 'system-prompt' }, content: [], id: randomUUID() } },
-        {
-          surfaceOp: { op: 'replace', startSeq: run.seqs[0], endSeq: run.seqs[run.seqs.length - 1] },
-          sourceEventSeqs: run.seqs,
-        },
-      )
-      eventSeqs.push(event?.seq)
-      shadowed += run.seqs.length
-    } catch (error) {
-      logger?.warn?.(
-        `会话重试：影子节点补写失败，旧回答继续留在上下文里（计划已作废）：${String(error?.message ?? error)}`,
-      )
-      break
-    }
+  if (runs.length === 0) return null
+  const inputs = runs.map(({ seqs }) => [
+    'system/message',
+    { turn, step, message: { role: 'system', source: { kind: 'system-prompt' }, content: [], id: randomUUID() } },
+    {
+      surfaceOp: { op: 'replace', startSeq: seqs[0], endSeq: seqs.at(-1) },
+      sourceEventSeqs: seqs,
+    },
+  ])
+  const committed = session.append(inputs)
+  return {
+    runs: runs.length,
+    shadowed: runs.reduce((count, run) => count + run.seqs.length, 0),
+    eventSeqs: committed.map(event => event.seq),
   }
-  return { runs: runs.length, shadowed, eventSeqs }
 }
 
 /**
  * 记住一条判定结果，并保持在条数上限内。
  *
+ * @param {Map} cache
  * @param {string} key
  * @param {any} value
  */
-function remember(key, value) {
+function remember(cache, key, value) {
   cache.delete(key)
   cache.set(key, { at: Date.now(), value })
   while (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value)
@@ -381,11 +360,11 @@ function remember(key, value) {
 /**
  * `POST /api/session-retry/context` 的处理器。
  *
- * @param {any} ctx
+ * @param {any} state
  * @param {Request} request
  * @returns {Promise<Response>}
  */
-async function handleContext(ctx, request) {
+async function handleContext({ query, cache }, request) {
   let body
   try {
     body = await request.json()
@@ -399,25 +378,23 @@ async function handleContext(ctx, request) {
   if (cached !== undefined && Date.now() - cached.at < CACHE_TTL_MS) {
     return json({ ok: true, sessionId, cached: true, ...cached.value })
   }
-  const query = ctx.get('sessionQuery')
-  if (query === undefined) {
-    return json({ ok: false, code: 'UNAVAILABLE', message: '本组合未挂载 sessionQuery' })
-  }
-  let observation
   try {
-    observation = await query.readSession(sessionId)
+    using observation = await query.observeSession(sessionId, {
+      projectionMode: 'none',
+      signal: request.signal,
+    })
+    const value = retryTargets(observation.events)
+    remember(cache, sessionId, value)
+    return json({ ok: true, sessionId, cached: false, ...value })
   } catch (error) {
     return json({ ok: false, code: 'READ_FAILED', message: String(error?.message ?? error) })
   }
-  const value = retryTargets(Array.isArray(observation?.events) ? observation.events : [])
-  remember(sessionId, value)
-  return json({ ok: true, sessionId, cached: false, ...value })
 }
 
 /**
  * `POST /api/session-retry/regenerate` 的处理器。
  *
- * 只认**活会话**：会话必须挂在应用里（`sessions.get(id)`），且当前不在回答中 —— 边答边改
+ * 只认**活会话**：会话必须挂在应用里（`agents.get(id).session`），且当前不在回答中 —— 边答边改
  * 可见面属于压缩那种受控场景，这里不做。判定用活会话自己的事件（`snapshotEvents()`），与
  * `/context` 读同一份日志、同一套 retryTargets 规则，所以客户端手上的 messageId 一定对得上。
  *
@@ -425,11 +402,11 @@ async function handleContext(ctx, request) {
  * `system/message` 会把日志写坏（见模块头）。登记前仍然把影子段算完并校验一遍，宁可整件事
  * 失败，也不要留下半影的上下文；补写时机与写失败的处置见 {@link applyPendingShadow}。
  *
- * @param {any} ctx
+ * @param {any} state
  * @param {Request} request
  * @returns {Promise<Response>}
  */
-async function handleRegenerate(ctx, request) {
+async function handleRegenerate({ agents, pending, cache }, request) {
   let body
   try {
     body = await request.json()
@@ -442,21 +419,12 @@ async function handleRegenerate(ctx, request) {
   if (sessionId === '' || messageId === '') {
     return json({ ok: false, code: 'BAD_REQUEST', message: 'sessionId 与 messageId 都不可为空' })
   }
-  const store = ctx.get('sessions')
-  if (store === undefined) {
-    return json({ ok: false, code: 'UNAVAILABLE', message: '本组合未挂载 sessions 服务' })
-  }
-  const session = store.get(sessionId)
+  const agent = agents.get(sessionId)
+  const session = agent?.session
   if (session === undefined) {
     return json({ ok: false, code: 'NOT_LIVE', message: '这条会话当前不在内存里，只有应用里打开着的会话能重新回答' })
   }
-  let running = false
-  try {
-    running = session.getSnapshot()?.running === true
-  } catch {
-    running = false
-  }
-  if (running) {
+  if (agent.status !== 'idle') {
     return json({ ok: false, code: 'RUNNING', message: '这条会话正在回答，先停止再重新回答' })
   }
   const events = session.snapshotEvents()
@@ -503,9 +471,17 @@ async function handleRegenerate(ctx, request) {
  * @param {any} ctx
  */
 export function apply(ctx) {
+  const state = {
+    query: ctx.sessionQuery, agents: ctx.agents,
+    cache: new Map(), pending: new Map(),
+  }
+  ctx.on('session/disposed', session => {
+    state.cache.delete(session.id)
+    state.pending.delete(session.id)
+  }, { global: true })
   const routes = [
-    { path: ROUTE, label: 'context route', fetch: (request) => handleContext(ctx, request) },
-    { path: REGEN_ROUTE, label: 'regenerate route', fetch: (request) => handleRegenerate(ctx, request) },
+    { path: ROUTE, label: 'context route', fetch: (request) => handleContext(state, request) },
+    { path: REGEN_ROUTE, label: 'regenerate route', fetch: (request) => handleRegenerate(state, request) },
   ]
   for (const route of routes) {
     ctx.effect(
@@ -527,7 +503,7 @@ export function apply(ctx) {
           const session = agent?.session
           if (session !== undefined) {
             try {
-              applyPendingShadow(session, turn, step, ctx.logger)
+              applyPendingShadow(state.pending, session, turn, step)
             } catch (error) {
               // 补写失败不能影响请求本身：旧回答留在上下文里，用户下次再点一次即可。
               ctx.logger?.warn?.(`会话重试：影子计划补写异常：${String(error?.message ?? error)}`)
